@@ -160,23 +160,13 @@ if(WIN32)
             VERBATIM
         )
 
-        # Rotation vertex shader
+        # Rotation compute shader
         add_custom_command(
-            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
-            COMMAND ${FXC} /T vs_5_0 /E VSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture.cso
+            COMMAND ${FXC} /T cs_5_0 /E CSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture.cso
                     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
             DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
-            COMMENT "Compiling rotate_texture.hlsl (vertex shader)"
-            VERBATIM
-        )
-
-        # Rotation pixel shader
-        add_custom_command(
-            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
-            COMMAND ${FXC} /T ps_5_0 /E PSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
-                    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
-            COMMENT "Compiling rotate_texture.hlsl (pixel shader)"
+            COMMENT "Compiling rotate_texture.hlsl (compute shader)"
             VERBATIM
         )
 
@@ -184,8 +174,7 @@ if(WIN32)
         add_custom_target(Shaders ALL
             DEPENDS
             ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
-            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
-            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture.cso
         )
 
         # Make sure shaders are compiled before the executable
@@ -197,7 +186,7 @@ if(WIN32)
 endif()
 
 # ============================================================================
-# Post-Build: Copy Config File
+# Post-Build: Copy Config File and Shaders
 # ============================================================================
 
 add_custom_command(TARGET VRPassthrough POST_BUILD
@@ -206,6 +195,20 @@ add_custom_command(TARGET VRPassthrough POST_BUILD
         $<TARGET_FILE_DIR:VRPassthrough>/config.ini
     COMMENT "Copying config.ini to output directory"
 )
+
+# Copy compiled shaders to output directory
+if(WIN32 AND FXC)
+    add_custom_command(TARGET VRPassthrough POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:VRPassthrough>/shaders
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
+            $<TARGET_FILE_DIR:VRPassthrough>/shaders/yuv_to_rgba.cso
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture.cso
+            $<TARGET_FILE_DIR:VRPassthrough>/shaders/rotate_texture.cso
+        COMMENT "Copying compiled shaders to output directory"
+    )
+endif()
 
 # ============================================================================
 # Installation (Optional)
@@ -222,8 +225,7 @@ install(FILES config.ini
 if(WIN32 AND FXC)
     install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
-        ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
-        ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+        ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture.cso
         DESTINATION bin
     )
 endif()

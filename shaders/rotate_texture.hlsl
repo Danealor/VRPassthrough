@@ -1,24 +1,17 @@
-// Texture rotation shader (vertex + pixel)
-// Stub implementation - will be fully implemented later
+// Texture rotation compute shader
+// Rotates texture by 90 degree increments
+// For now: simple passthrough (rotation will be implemented later)
 
-Texture2D<float4> InputTexture : register(t0);
-SamplerState LinearSampler : register(s0);
-
-struct VSOutput {
-    float4 position : SV_POSITION;
-    float2 uv : TEXCOORD0;
+cbuffer RotationConstants : register(b0) {
+    int rotationDegrees;  // 0, 90, 180, or 270
 };
 
-// Vertex shader (fullscreen triangle)
-VSOutput VSMain(uint vertexID : SV_VertexID) {
-    VSOutput output;
-    output.uv = float2((vertexID << 1) & 2, vertexID & 2);
-    output.position = float4(output.uv * 2.0 - 1.0, 0.0, 1.0);
-    return output;
-}
+Texture2D<float4> InputTexture : register(t0);
+RWTexture2D<float4> OutputTexture : register(u0);
 
-// Pixel shader
-float4 PSMain(VSOutput input) : SV_TARGET {
-    // Stub: just passthrough
-    return InputTexture.Sample(LinearSampler, input.uv);
+[numthreads(8, 8, 1)]
+void CSMain(uint3 DTid : SV_DispatchThreadID) {
+    // For now: simple passthrough (no rotation)
+    // TODO: Implement rotation based on rotationDegrees constant
+    OutputTexture[DTid.xy] = InputTexture[DTid.xy];
 }
