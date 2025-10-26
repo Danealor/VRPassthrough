@@ -1,18 +1,364 @@
 #include "frame_processor.h"
 #include "logger.h"
+#include <chrono>
+
+FrameProcessor::FrameProcessor() {
+}
+
+FrameProcessor::~FrameProcessor() {
+    Shutdown();
+}
+
+bool FrameProcessor::Initialize(ID3D11Device* device, ID3D11DeviceContext* context,
+                                int frameWidth, int frameHeight, int rotationDegrees) {
+    if (!device || !context) {
+        LogError("Invalid D3D11 device or context");
+        return false;
+    }
+
+    m_device = device;
+    m_context = context;
+    m_frameWidth = frameWidth;
+    m_frameHeight = frameHeight;
+    m_rotationDegrees = rotationDegrees;
+
+    LogInfo("Initializing frame processor: %dx%d, rotation=%d°",
+            frameWidth, frameHeight, rotationDegrees);
+
+    if (!CreateTextures()) {
+        LogError("Failed to create textures");
+        return false;
+    }
+
+    if (!CreateShaders()) {
+        LogError("Failed to create shaders");
+        return false;
+    }
+
+    m_initialized = true;
+    LogInfo("Frame processor initialized successfully");
+    return true;
+}
+
+void FrameProcessor::Shutdown() {
+    if (!m_initialized) return;
+
+    // Release shader resources
+    if (m_yuy2Shader) m_yuy2Shader->Release();
+    if (m_rotationShader) m_rotationShader->Release();
+    if (m_rotationConstants) m_rotationConstants->Release();
+
+    // Release texture resources
+    for (int i = 0; i < 2; i++) {
+        if (m_stagingTextures[i]) m_stagingTextures[i]->Release();
+        if (m_stagingSRVs[i]) m_stagingSRVs[i]->Release();
+        if (m_rgbaTextures[i]) m_rgbaTextures[i]->Release();
+        if (m_rgbaUAVs[i]) m_rgbaUAVs[i]->Release();
+        if (m_rgbaSRVs[i]) m_rgbaSRVs[i]->Release();
+    }
+
+    m_initialized = false;
+    LogInfo("Frame processor shut down");
+}
+
+bool FrameProcessor::CreateTextures() {
+    // Create staging textures for YUY2 data upload
+    // YUY2 format: 2 bytes per pixel (packed Y0UY1V format)
+    D3D11_TEXTURE2D_DESC stagingDesc = {};
+    stagingDesc.Width = m_frameWidth;
+    stagingDesc.Height = m_frameHeight;
+    stagingDesc.MipLevels = 1;
+    stagingDesc.ArraySize = 1;
+    stagingDesc.Format = DXGI_FORMAT_R8G8_UNORM;  // 2 bytes per pixel for YUY2
+    stagingDesc.SampleDesc.Count = 1;
+    stagingDesc.Usage = D3D11_USAGE_DYNAMIC;
+    stagingDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+    for (int i = 0; i < 2; i++) {
+        HRESULT hr = m_device->CreateTexture2D(&stagingDesc, nullptr, &m_stagingTextures[i]);
+        if (FAILED(hr)) {
+            LogError("Failed to create staging texture %d: 0x%08X", i, hr);
+            return false;
+        }
+
+        // Create SRV for staging texture
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+        srvDesc.Format = stagingDesc.Format;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+
+        hr = m_device->CreateShaderResourceView(m_stagingTextures[i], &srvDesc, &m_stagingSRVs[i]);
+        if (FAILED(hr)) {
+            LogError("Failed to create staging SRV %d: 0x%08X", i, hr);
+            return false;
+        }
+    }
+
+    // Create RGBA output textures
+    D3D11_TEXTURE2D_DESC rgbaDesc = {};
+    rgbaDesc.Width = m_frameWidth;
+    rgbaDesc.Height = m_frameHeight;
+    rgbaDesc.MipLevels = 1;
+    rgbaDesc.ArraySize = 1;
+    rgbaDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rgbaDesc.SampleDesc.Count = 1;
+    rgbaDesc.Usage = D3D11_USAGE_DEFAULT;
+    rgbaDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+
+    for (int i = 0; i < 2; i++) {
+        HRESULT hr = m_device->CreateTexture2D(&rgbaDesc, nullptr, &m_rgbaTextures[i]);
+        if (FAILED(hr)) {
+            LogError("Failed to create RGBA texture %d: 0x%08X", i, hr);
+            return false;
+        }
+
+        // Create UAV for compute shader output
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+        uavDesc.Format = rgbaDesc.Format;
+        uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        uavDesc.Texture2D.MipSlice = 0;
+
+        hr = m_device->CreateUnorderedAccessView(m_rgbaTextures[i], &uavDesc, &m_rgbaUAVs[i]);
+        if (FAILED(hr)) {
+            LogError("Failed to create RGBA UAV %d: 0x%08X", i, hr);
+            return false;
+        }
+
+        // Create SRV for rotation shader
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+        srvDesc.Format = rgbaDesc.Format;
+        srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvDesc.Texture2D.MipLevels = 1;
+
+        hr = m_device->CreateShaderResourceView(m_rgbaTextures[i], &srvDesc, &m_rgbaSRVs[i]);
+        if (FAILED(hr)) {
+            LogError("Failed to create RGBA SRV %d: 0x%08X", i, hr);
+            return false;
+        }
+    }
+
+    LogInfo("Created textures: staging and RGBA for both cameras");
+    return true;
+}
+
+bool FrameProcessor::CreateShaders() {
+    // Load compiled YUY2 shader
+    FILE* file = nullptr;
+    fopen_s(&file, "shaders/yuv_to_rgba.cso", "rb");
+    if (!file) {
+        LogError("Failed to open yuv_to_rgba.cso");
+        return false;
+    }
+
+    fseek(file, 0, SEEK_END);
+    size_t size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    std::vector<uint8_t> shaderCode(size);
+    fread(shaderCode.data(), 1, size, file);
+    fclose(file);
+
+    HRESULT hr = m_device->CreateComputeShader(shaderCode.data(), size, nullptr, &m_yuy2Shader);
+    if (FAILED(hr)) {
+        LogError("Failed to create YUY2 compute shader: 0x%08X", hr);
+        return false;
+    }
+
+    // Load compiled rotation shader
+    fopen_s(&file, "shaders/rotate_texture.cso", "rb");
+    if (!file) {
+        LogError("Failed to open rotate_texture.cso");
+        return false;
+    }
+
+    fseek(file, 0, SEEK_END);
+    size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+
+    shaderCode.resize(size);
+    fread(shaderCode.data(), 1, size, file);
+    fclose(file);
+
+    hr = m_device->CreateComputeShader(shaderCode.data(), size, nullptr, &m_rotationShader);
+    if (FAILED(hr)) {
+        LogError("Failed to create rotation compute shader: 0x%08X", hr);
+        return false;
+    }
+
+    // Create constant buffer for rotation
+    D3D11_BUFFER_DESC cbDesc = {};
+    cbDesc.ByteWidth = 16;  // 1 int + padding
+    cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+    cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+    hr = m_device->CreateBuffer(&cbDesc, nullptr, &m_rotationConstants);
+    if (FAILED(hr)) {
+        LogError("Failed to create rotation constant buffer: 0x%08X", hr);
+        return false;
+    }
+
+    LogInfo("Created compute shaders: YUY2 conversion and rotation");
+    return true;
+}
 
 void FrameProcessor::OnFrameReceived(int cameraIndex, uint8_t* frameData,
-                                      int width, int height, int stride,
-                                      const std::string& format) {
-    // Stub - just log first few frames
-    static int frameCount[2] = {0, 0};
-    if (frameCount[cameraIndex] < 5) {
-        LogDebug("Camera %d frame: %dx%d, stride=%d, format=%s",
-                 cameraIndex, width, height, stride, format.c_str());
-        frameCount[cameraIndex]++;
+                                     int width, int height, int stride,
+                                     const std::string& format) {
+    if (cameraIndex < 0 || cameraIndex >= 2) return;
+
+    // Get current timestamp
+    auto now = std::chrono::high_resolution_clock::now();
+    double timestamp = std::chrono::duration<double>(now.time_since_epoch()).count();
+
+    // Store frame data in buffer
+    std::lock_guard<std::mutex> lock(m_frameMutex[cameraIndex]);
+
+    size_t dataSize = stride * height;
+    m_frames[cameraIndex].data.resize(dataSize);
+    memcpy(m_frames[cameraIndex].data.data(), frameData, dataSize);
+    m_frames[cameraIndex].width = width;
+    m_frames[cameraIndex].height = height;
+    m_frames[cameraIndex].stride = stride;
+    m_frames[cameraIndex].format = format;
+    m_frames[cameraIndex].timestamp = timestamp;
+    m_frames[cameraIndex].ready = true;
+
+    m_frameCount[cameraIndex]++;
+
+    // Log first few frames for debugging
+    if (m_frameCount[cameraIndex] <= 3) {
+        LogDebug("Camera %d frame %d: %dx%d, stride=%d, format=%s",
+                 cameraIndex, m_frameCount[cameraIndex],
+                 width, height, stride, format.c_str());
     }
 }
 
 void FrameProcessor::OnCameraDisconnected(int cameraIndex) {
     LogWarning("Camera %d disconnected", cameraIndex);
+
+    std::lock_guard<std::mutex> lock(m_frameMutex[cameraIndex]);
+    m_frames[cameraIndex].ready = false;
+}
+
+bool FrameProcessor::UploadFrameData(int cameraIndex) {
+    if (cameraIndex < 0 || cameraIndex >= 2) return false;
+
+    std::lock_guard<std::mutex> lock(m_frameMutex[cameraIndex]);
+
+    if (!m_frames[cameraIndex].ready) return false;
+
+    CameraFrame& frame = m_frames[cameraIndex];
+
+    // Map staging texture and upload YUY2 data
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT hr = m_context->Map(m_stagingTextures[cameraIndex], 0,
+                                D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(hr)) {
+        LogError("Failed to map staging texture %d: 0x%08X", cameraIndex, hr);
+        return false;
+    }
+
+    // Copy YUY2 data row by row
+    uint8_t* dst = (uint8_t*)mapped.pData;
+    uint8_t* src = frame.data.data();
+
+    for (int y = 0; y < frame.height; y++) {
+        memcpy(dst, src, frame.width * 2);  // YUY2 is 2 bytes per pixel
+        dst += mapped.RowPitch;
+        src += frame.stride;
+    }
+
+    m_context->Unmap(m_stagingTextures[cameraIndex], 0);
+
+    m_lastFrameTime[cameraIndex] = frame.timestamp;
+
+    return true;
+}
+
+void FrameProcessor::ConvertYUY2ToRGBA(int cameraIndex) {
+    if (cameraIndex < 0 || cameraIndex >= 2) return;
+
+    // Set YUY2 conversion shader
+    m_context->CSSetShader(m_yuy2Shader, nullptr, 0);
+
+    // Set input and output
+    m_context->CSSetShaderResources(0, 1, &m_stagingSRVs[cameraIndex]);
+    m_context->CSSetUnorderedAccessViews(0, 1, &m_rgbaUAVs[cameraIndex], nullptr);
+
+    // Dispatch compute shader (8x8 thread groups)
+    UINT groupsX = (m_frameWidth + 7) / 8;
+    UINT groupsY = (m_frameHeight + 7) / 8;
+    m_context->Dispatch(groupsX, groupsY, 1);
+
+    // Unbind resources
+    ID3D11ShaderResourceView* nullSRV = nullptr;
+    ID3D11UnorderedAccessView* nullUAV = nullptr;
+    m_context->CSSetShaderResources(0, 1, &nullSRV);
+    m_context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+}
+
+void FrameProcessor::ApplyRotation(int cameraIndex) {
+    if (cameraIndex < 0 || cameraIndex >= 2) return;
+    if (m_rotationDegrees == 0) return;  // No rotation needed
+
+    // Update rotation constant buffer
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT hr = m_context->Map(m_rotationConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (SUCCEEDED(hr)) {
+        int* rotation = (int*)mapped.pData;
+        *rotation = m_rotationDegrees;
+        m_context->Unmap(m_rotationConstants, 0);
+    }
+
+    // Set rotation shader
+    m_context->CSSetShader(m_rotationShader, nullptr, 0);
+    m_context->CSSetConstantBuffers(0, 1, &m_rotationConstants);
+
+    // For rotation, we'd need a temp texture to read from and write to the same texture
+    // For simplicity, rotation will be done in the copy step
+    // This is a placeholder for now
+}
+
+void FrameProcessor::CopyToSwapchain(int cameraIndex, ID3D11Texture2D* swapchainTexture) {
+    if (cameraIndex < 0 || cameraIndex >= 2) return;
+    if (!swapchainTexture) return;
+
+    // Simple copy from RGBA texture to swapchain
+    m_context->CopyResource(swapchainTexture, m_rgbaTextures[cameraIndex]);
+}
+
+void FrameProcessor::RenderToSwapchain(ID3D11Texture2D* leftEyeTexture,
+                                      ID3D11Texture2D* rightEyeTexture) {
+    if (!m_initialized) return;
+
+    // Process camera 0 (left eye)
+    if (UploadFrameData(0)) {
+        ConvertYUY2ToRGBA(0);
+        if (m_rotationDegrees != 0) {
+            ApplyRotation(0);
+        }
+        CopyToSwapchain(0, leftEyeTexture);
+    }
+
+    // Process camera 1 (right eye)
+    if (UploadFrameData(1)) {
+        ConvertYUY2ToRGBA(1);
+        if (m_rotationDegrees != 0) {
+            ApplyRotation(1);
+        }
+        CopyToSwapchain(1, rightEyeTexture);
+    }
+}
+
+void FrameProcessor::GetStats(int& camera0Frames, int& camera1Frames,
+                              double& camera0Latency, double& camera1Latency) {
+    auto now = std::chrono::high_resolution_clock::now();
+    double currentTime = std::chrono::duration<double>(now.time_since_epoch()).count();
+
+    camera0Frames = m_frameCount[0];
+    camera1Frames = m_frameCount[1];
+    camera0Latency = currentTime - m_lastFrameTime[0];
+    camera1Latency = currentTime - m_lastFrameTime[1];
 }

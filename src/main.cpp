@@ -47,8 +47,31 @@ int main(int argc, char* argv[]) {
 
         LogInfo("VR Passthrough Standalone starting...");
 
+        // Initialize XR session
+        XRSession xrSession;
+        LogInfo("Initializing OpenXR session...");
+        if (!xrSession.Initialize()) {
+            LogError("Failed to initialize OpenXR session");
+            return -1;
+        }
+
+        // Get D3D11 device from XR session
+        ID3D11Device* device = xrSession.GetDevice();
+        ID3D11DeviceContext* context = xrSession.GetContext();
+        if (!device || !context) {
+            LogError("Failed to get D3D11 device/context from XR session");
+            return -1;
+        }
+
         // Initialize frame processor
         FrameProcessor processor;
+        LogInfo("Initializing frame processor...");
+        if (!processor.Initialize(device, context,
+                                 config.cameraWidth, config.cameraHeight,
+                                 config.rotation)) {
+            LogError("Failed to initialize frame processor");
+            return -1;
+        }
 
         // Initialize camera manager
         CameraManager cameraManager(&processor);
@@ -70,12 +93,65 @@ int main(int argc, char* argv[]) {
             return -1;
         }
 
-        LogInfo("Camera capture started successfully!");
-        LogInfo("Press Ctrl+C to exit...");
+        LogInfo("All systems initialized successfully!");
+        LogInfo("Starting VR render loop...");
 
-        // Main loop (stub - just keep cameras running for now)
+        // Main render loop
         bool exitRequested = false;
+        bool sessionRunning = false;
+
         while (!exitRequested) {
+            // Poll XR events
+            if (!xrSession.PollEvents(exitRequested, sessionRunning)) {
+                LogWarning("PollEvents failed");
+                break;
+            }
+
+            // Check session state
+            if (!sessionRunning) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+
+            // Wait for next frame
+            XrTime displayTime = xrSession.WaitFrame();
+            if (displayTime == 0) {
+                LogWarning("WaitFrame failed");
+                continue;
+            }
+
+            // Begin frame
+            if (!xrSession.BeginFrame()) {
+                LogWarning("BeginFrame failed");
+                continue;
+            }
+
+            // Acquire swapchain images
+            ID3D11Texture2D* leftEyeTexture = nullptr;
+            ID3D11Texture2D* rightEyeTexture = nullptr;
+
+            int leftIndex = xrSession.AcquireSwapchainImage(0);
+            int rightIndex = xrSession.AcquireSwapchainImage(1);
+
+            if (leftIndex >= 0) {
+                leftEyeTexture = xrSession.GetSwapchainTexture(0, leftIndex);
+            }
+            if (rightIndex >= 0) {
+                rightEyeTexture = xrSession.GetSwapchainTexture(1, rightIndex);
+            }
+
+            // Render camera frames to swapchain
+            if (leftEyeTexture && rightEyeTexture) {
+                processor.RenderToSwapchain(leftEyeTexture, rightEyeTexture);
+            }
+
+            // Release swapchain images
+            if (leftIndex >= 0) xrSession.ReleaseSwapchainImage(0);
+            if (rightIndex >= 0) xrSession.ReleaseSwapchainImage(1);
+
+            // End frame and submit to compositor
+            xrSession.EndFrame(displayTime);
+
             // Check if cameras are still running
             if (!cameraManager.IsCapturing()) {
                 LogWarning("Cameras stopped capturing");
@@ -96,13 +172,12 @@ int main(int argc, char* argv[]) {
                     break;
                 }
             }
-
-            // Sleep to avoid busy loop
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
         LogInfo("Shutting down...");
         cameraManager.StopCapture();
+        processor.Shutdown();
+        xrSession.Shutdown();
         Logger::Instance().Shutdown();
 
         return 0;
