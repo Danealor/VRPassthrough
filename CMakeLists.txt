@@ -1,0 +1,245 @@
+cmake_minimum_required(VERSION 3.20)
+project(VRPassthroughStandalone VERSION 1.0.0 LANGUAGES CXX C)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+
+# Platform detection
+if(WIN32)
+    add_definitions(-DPLATFORM_WINDOWS)
+    add_definitions(-D_CRT_SECURE_NO_WARNINGS)  # Disable MSVC security warnings
+    add_definitions(-DNOMINMAX)  # Prevent Windows.h from defining min/max macros
+elseif(APPLE)
+    message(WARNING "macOS support is experimental and largely untested. "
+                    "VR headset drivers and OpenXR runtime support on macOS is limited.")
+    add_definitions(-DPLATFORM_MACOS)
+else()
+    message(FATAL_ERROR "Unsupported platform. Only Windows is fully supported.")
+endif()
+
+# ============================================================================
+# External Dependencies
+# ============================================================================
+
+# OpenXR SDK
+set(BUILD_API_LAYERS OFF CACHE BOOL "Disable OpenXR API layers")
+set(BUILD_TESTS OFF CACHE BOOL "Disable OpenXR tests")
+set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "Disable OpenXR conformance tests")
+add_subdirectory(external/openxr)
+
+# Dear ImGui
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/imgui)
+set(IMGUI_SOURCES
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_demo.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_dx11.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_win32.cpp
+)
+
+# INI parser
+set(INI_SOURCES
+    external/ini.c
+)
+
+# ============================================================================
+# Source Files
+# ============================================================================
+
+set(SOURCES
+    src/main.cpp
+    src/logger.cpp
+    src/config.cpp
+    src/camera_manager.cpp
+    src/xr_session.cpp
+    src/frame_processor.cpp
+    src/debug_ui.cpp
+)
+
+set(HEADERS
+    src/logger.h
+    src/config.h
+    src/camera_manager.h
+    src/xr_session.h
+    src/frame_processor.h
+    src/debug_ui.h
+)
+
+# ============================================================================
+# Shader Files
+# ============================================================================
+
+set(SHADER_SOURCES
+    shaders/yuv_to_rgba.hlsl
+    shaders/rotate_texture.hlsl
+)
+
+# ============================================================================
+# Main Executable
+# ============================================================================
+
+add_executable(VRPassthrough
+    ${SOURCES}
+    ${HEADERS}
+    ${IMGUI_SOURCES}
+    ${INI_SOURCES}
+)
+
+# ============================================================================
+# Include Directories
+# ============================================================================
+
+target_include_directories(VRPassthrough PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/external
+    ${CMAKE_CURRENT_SOURCE_DIR}/external/openxr/include
+    ${IMGUI_DIR}
+    ${IMGUI_DIR}/backends
+)
+
+# ============================================================================
+# Link Libraries
+# ============================================================================
+
+if(WIN32)
+    target_link_libraries(VRPassthrough PRIVATE
+        openxr_loader
+        d3d11
+        dxgi
+        d3dcompiler
+        strmiids      # DirectShow
+        ole32         # COM
+        oleaut32      # COM automation
+        uuid          # COM GUIDs
+    )
+endif()
+
+# ============================================================================
+# Compiler Options
+# ============================================================================
+
+if(MSVC)
+    # Enable multi-processor compilation
+    target_compile_options(VRPassthrough PRIVATE /MP)
+
+    # Warning level 4, but disable some noisy warnings
+    target_compile_options(VRPassthrough PRIVATE /W4 /wd4100 /wd4201 /wd4505)
+
+    # Set subsystem to Windows (GUI app, not console)
+    # Comment this out if you want a console window for debugging
+    # set_target_properties(VRPassthrough PROPERTIES LINK_FLAGS "/SUBSYSTEM:WINDOWS")
+endif()
+
+# ============================================================================
+# Shader Compilation (Windows only)
+# ============================================================================
+
+if(WIN32)
+    # Find DirectX shader compiler (fxc.exe)
+    find_program(FXC fxc
+        HINTS
+        "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64"
+        "$ENV{WindowsSdkDir}/bin/x64"
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.22621.0/x64"
+        "C:/Program Files (x86)/Windows Kits/10/bin/10.0.19041.0/x64"
+    )
+
+    if(FXC)
+        message(STATUS "Found DirectX shader compiler: ${FXC}")
+
+        # YUY2 to RGBA compute shader
+        add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
+            COMMAND ${FXC} /T cs_5_0 /E CSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
+                    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/yuv_to_rgba.hlsl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/yuv_to_rgba.hlsl
+            COMMENT "Compiling yuv_to_rgba.hlsl (compute shader)"
+            VERBATIM
+        )
+
+        # Rotation vertex shader
+        add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
+            COMMAND ${FXC} /T vs_5_0 /E VSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
+                    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
+            COMMENT "Compiling rotate_texture.hlsl (vertex shader)"
+            VERBATIM
+        )
+
+        # Rotation pixel shader
+        add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+            COMMAND ${FXC} /T ps_5_0 /E PSMain /Fo ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+                    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/rotate_texture.hlsl
+            COMMENT "Compiling rotate_texture.hlsl (pixel shader)"
+            VERBATIM
+        )
+
+        # Create shader target
+        add_custom_target(Shaders ALL
+            DEPENDS
+            ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
+            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
+            ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+        )
+
+        # Make sure shaders are compiled before the executable
+        add_dependencies(VRPassthrough Shaders)
+    else()
+        message(WARNING "DirectX shader compiler (fxc.exe) not found. Shaders will not be compiled.")
+        message(WARNING "Install Windows SDK or run from Visual Studio Developer Command Prompt.")
+    endif()
+endif()
+
+# ============================================================================
+# Post-Build: Copy Config File
+# ============================================================================
+
+add_custom_command(TARGET VRPassthrough POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${CMAKE_CURRENT_SOURCE_DIR}/config.ini
+        $<TARGET_FILE_DIR:VRPassthrough>/config.ini
+    COMMENT "Copying config.ini to output directory"
+)
+
+# ============================================================================
+# Installation (Optional)
+# ============================================================================
+
+install(TARGETS VRPassthrough
+    RUNTIME DESTINATION bin
+)
+
+install(FILES config.ini
+    DESTINATION bin
+)
+
+if(WIN32 AND FXC)
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/yuv_to_rgba.cso
+        ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_vs.cso
+        ${CMAKE_CURRENT_BINARY_DIR}/rotate_texture_ps.cso
+        DESTINATION bin
+    )
+endif()
+
+# ============================================================================
+# Print Configuration Summary
+# ============================================================================
+
+message(STATUS "")
+message(STATUS "========== VR Passthrough Standalone Configuration ==========")
+message(STATUS "Build type:           ${CMAKE_BUILD_TYPE}")
+message(STATUS "C++ Compiler:         ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+message(STATUS "C++ Standard:         ${CMAKE_CXX_STANDARD}")
+message(STATUS "Platform:             ${CMAKE_SYSTEM_NAME}")
+message(STATUS "OpenXR SDK:           ${CMAKE_CURRENT_SOURCE_DIR}/external/openxr")
+message(STATUS "ImGui:                ${IMGUI_DIR}")
+message(STATUS "Shader Compiler:      ${FXC}")
+message(STATUS "==============================================================")
+message(STATUS "")
