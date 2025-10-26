@@ -178,29 +178,20 @@ bool CameraManager::StartCapture(int width, int height, int fps,
         return false;
     }
 
-    // Initialize LEFT camera first
+    // Initialize LEFT camera
     LogInfo("Initializing left camera: %s", m_cameraNames[0].c_str());
     if (!InitializeCamera(0, m_cameraPaths[0])) {
         LogError("Failed to initialize left camera");
         return false;
     }
 
-    // Wait 3 seconds for camera to stabilize (matching Unity implementation)
-    LogInfo("Waiting 3 seconds for left camera to stabilize...");
-    std::this_thread::sleep_for(std::chrono::seconds(3));
-
-    // Check if left camera is running
     if (!m_cameras[0].isRunning) {
         LogError("Left camera failed to start");
         ReleaseCamera(0);
         return false;
     }
 
-    // Wait 2 more seconds before starting right camera
-    LogInfo("Waiting 2 seconds before starting right camera...");
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-
-    // Initialize RIGHT camera
+    // Initialize RIGHT camera (no delay needed)
     LogInfo("Initializing right camera: %s", m_cameraNames[1].c_str());
     if (!InitializeCamera(1, m_cameraPaths[1])) {
         LogError("Failed to initialize right camera");
@@ -208,11 +199,6 @@ bool CameraManager::StartCapture(int width, int height, int fps,
         return false;
     }
 
-    // Wait 3 seconds for right camera to stabilize
-    LogInfo("Waiting 3 seconds for right camera to stabilize...");
-    std::this_thread::sleep_for(std::chrono::seconds(3));
-
-    // Check if right camera is running
     if (!m_cameras[1].isRunning) {
         LogError("Right camera failed to start");
         ReleaseCamera(0);
