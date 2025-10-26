@@ -59,7 +59,7 @@ private:
     void WriteToFile(LogLevel level, const std::string& message);
     std::string GetTimestamp();
 
-    std::mutex m_mutex;
+    std::unique_ptr<std::mutex> m_mutex;
     std::ofstream m_logFile;
     bool m_consoleEnabled = true;
     bool m_fileEnabled = false;

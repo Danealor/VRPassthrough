@@ -13,7 +13,7 @@ Logger& Logger::Instance() {
     return instance;
 }
 
-Logger::Logger() {
+Logger::Logger() : m_mutex(new std::mutex()) {
 }
 
 Logger::~Logger() {
@@ -22,7 +22,8 @@ Logger::~Logger() {
 
 void Logger::Initialize(bool consoleEnabled, bool fileEnabled,
                         const std::string& filePath, bool debugEnabled) {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // TEMP: Skip mutex for Windows/Git Bash compatibility
+    // std::lock_guard<std::mutex> lock(*m_mutex);
 
     m_consoleEnabled = consoleEnabled;
     m_fileEnabled = fileEnabled;
@@ -44,13 +45,16 @@ void Logger::Initialize(bool consoleEnabled, bool fileEnabled,
 }
 
 void Logger::Shutdown() {
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // TEMP: Skip mutex for Windows/Git Bash compatibility
+    // if (m_mutex) {
+    //     std::lock_guard<std::mutex> lock(*m_mutex);
 
-    if (m_logFile.is_open()) {
-        m_logFile.close();
-    }
+        if (m_logFile.is_open()) {
+            m_logFile.close();
+        }
 
-    m_initialized = false;
+        m_initialized = false;
+    // }
 }
 
 void Logger::Log(LogLevel level, const char* format, ...) {
@@ -68,28 +72,43 @@ void Logger::Log(LogLevel level, const char* format, ...) {
 
     std::string message(buffer);
 
+    // TEMP: Skip mutex for Windows/Git Bash compatibility
     // Thread-safe output
-    std::lock_guard<std::mutex> lock(m_mutex);
+    // if (m_mutex) {
+    //     std::lock_guard<std::mutex> lock(*m_mutex);
 
-    if (m_consoleEnabled) {
-        WriteToConsole(level, message);
-    }
+        if (m_consoleEnabled) {
+            WriteToConsole(level, message);
+        }
 
-    if (m_fileEnabled && m_logFile.is_open()) {
-        WriteToFile(level, message);
-    }
+        if (m_fileEnabled && m_logFile.is_open()) {
+            WriteToFile(level, message);
+        }
+    // }
 }
 
 void Logger::WriteToConsole(LogLevel level, const std::string& message) {
 #ifdef _WIN32
     // Use Windows console colors
     HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
+
+    // Check if we have a valid console handle
+    if (hConsole == NULL || hConsole == INVALID_HANDLE_VALUE) {
+        // No console, just use cout
+        std::cout << "[" << LevelToString(level) << "] " << message << std::endl;
+        return;
+    }
+
     WORD originalAttributes = 0;
 
     // Save original attributes
     CONSOLE_SCREEN_BUFFER_INFO consoleInfo;
     if (GetConsoleScreenBufferInfo(hConsole, &consoleInfo)) {
         originalAttributes = consoleInfo.wAttributes;
+    } else {
+        // Failed to get console info, just use cout
+        std::cout << "[" << LevelToString(level) << "] " << message << std::endl;
+        return;
     }
 
     // Set color based on log level

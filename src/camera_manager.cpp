@@ -140,7 +140,7 @@ bool CameraManager::EnumerateCameras(const std::string& nameFilter) {
                 // Check if device matches filter
                 std::string devName(deviceName);
                 if (devName.find(nameFilter) != std::string::npos) {
-                    LogInfo("  Found: %s", deviceName);
+                    LogInfo("  Found: %s (Path: %s)", deviceName, devicePath.c_str());
                     m_cameraNames.push_back(devName);
                     m_cameraPaths.push_back(devicePath);
                 }
@@ -268,7 +268,7 @@ bool CameraManager::InitializeCamera(int index, const std::string& devicePath) {
         return false;
     }
 
-    // Find our specific device
+    // Find our specific device by device path (not name, since names may be identical)
     IMoniker* moniker = nullptr;
     bool foundDevice = false;
     while (enumMoniker->Next(1, &moniker, nullptr) == S_OK) {
@@ -276,25 +276,29 @@ bool CameraManager::InitializeCamera(int index, const std::string& devicePath) {
         hr = moniker->BindToStorage(nullptr, nullptr, IID_IPropertyBag, (void**)&propBag);
 
         if (SUCCEEDED(hr)) {
-            VARIANT varName;
-            VariantInit(&varName);
-            propBag->Read(L"FriendlyName", &varName, nullptr);
+            // Get device path
+            VARIANT varPath;
+            VariantInit(&varPath);
+            hr = propBag->Read(L"DevicePath", &varPath, nullptr);
 
-            char deviceName[256];
-            WideCharToMultiByte(CP_UTF8, 0, varName.bstrVal, -1,
-                               deviceName, sizeof(deviceName), nullptr, nullptr);
+            if (SUCCEEDED(hr)) {
+                char currentPath[512];
+                WideCharToMultiByte(CP_UTF8, 0, varPath.bstrVal, -1,
+                                   currentPath, sizeof(currentPath), nullptr, nullptr);
 
-            if (std::string(deviceName) == m_cameraNames[index]) {
-                // Bind to filter
-                hr = moniker->BindToObject(nullptr, nullptr, IID_IBaseFilter,
-                                          (void**)&cam.captureFilter);
-                foundDevice = true;
-                VariantClear(&varName);
-                moniker->Release();
-                break;
+                // Compare by device path, not name
+                if (std::string(currentPath) == devicePath) {
+                    // Bind to filter
+                    hr = moniker->BindToObject(nullptr, nullptr, IID_IBaseFilter,
+                                              (void**)&cam.captureFilter);
+                    foundDevice = true;
+                    VariantClear(&varPath);
+                    moniker->Release();
+                    break;
+                }
+
+                VariantClear(&varPath);
             }
-
-            VariantClear(&varName);
         }
 
         moniker->Release();
