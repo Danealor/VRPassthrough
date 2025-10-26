@@ -1,0 +1,79 @@
+# Build directories
+build/
+out/
+bin/
+lib/
+
+# Visual Studio
+.vs/
+*.vcxproj.user
+*.suo
+*.user
+*.sln.docstates
+
+# Compiled Object files
+*.o
+*.obj
+*.lo
+*.slo
+
+# Compiled Dynamic libraries
+*.dll
+*.so
+*.dylib
+
+# Compiled Static libraries
+*.a
+*.lib
+*.lai
+
+# Executables
+*.exe
+*.out
+*.app
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled shaders
+*.cso
+
+# Dependencies (managed by git submodules)
+external/openxr/
+external/imgui/
+
+# Logs
+*.log
+vr_passthrough.log
+
+# IDE specific
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+*.cmake
+!CMakeLists.txt
+
+# Windows
+Thumbs.db
+Desktop.ini
+
+# macOS
+.DS_Store
+._*
+
+# Backup files
+*.bak
+*.backup
+*~
+
+# User configuration (may contain personal settings)
+# config.ini is tracked, but users can override with config.local.ini
+config.local.ini
