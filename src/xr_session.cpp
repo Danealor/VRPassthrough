@@ -265,6 +265,9 @@ bool XRSession::CreateSwapchains() {
         LogInfo("Using swapchain format: %lld", selectedFormat);
     }
 
+    // Store the selected format
+    m_swapchainFormat = selectedFormat;
+
     // Create swapchains for each eye
     for (int eye = 0; eye < 2; eye++) {
         SwapchainInfo& swapchain = m_swapchains[eye];
@@ -336,10 +339,13 @@ bool XRSession::PollEvents(bool& exitRequested, bool& sessionRunning) {
                         XrSessionBeginInfo beginInfo{XR_TYPE_SESSION_BEGIN_INFO};
                         beginInfo.primaryViewConfigurationType = m_viewConfigType;
                         XR_CHECK(xrBeginSession(m_session, &beginInfo), "xrBeginSession");
+                        m_sessionBegun = true;
+                        LogInfo("Session begun - frame loop must now run continuously");
                         break;
                     }
                     case XR_SESSION_STATE_STOPPING:
                         XR_CHECK(xrEndSession(m_session), "xrEndSession");
+                        m_sessionBegun = false;
                         break;
                     case XR_SESSION_STATE_EXITING:
                     case XR_SESSION_STATE_LOSS_PENDING:

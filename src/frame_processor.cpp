@@ -10,7 +10,8 @@ FrameProcessor::~FrameProcessor() {
 }
 
 bool FrameProcessor::Initialize(ID3D11Device* device, ID3D11DeviceContext* context,
-                                int frameWidth, int frameHeight, int rotationDegrees) {
+                                int frameWidth, int frameHeight, int rotationDegrees,
+                                DXGI_FORMAT swapchainFormat) {
     if (!device || !context) {
         LogError("Invalid D3D11 device or context");
         return false;
@@ -21,9 +22,10 @@ bool FrameProcessor::Initialize(ID3D11Device* device, ID3D11DeviceContext* conte
     m_frameWidth = frameWidth;
     m_frameHeight = frameHeight;
     m_rotationDegrees = rotationDegrees;
+    m_swapchainFormat = swapchainFormat;
 
-    LogInfo("Initializing frame processor: %dx%d, rotation=%d°",
-            frameWidth, frameHeight, rotationDegrees);
+    LogInfo("Initializing frame processor: %dx%d, rotation=%d°, swapchain format=%d",
+            frameWidth, frameHeight, rotationDegrees, swapchainFormat);
 
     if (!CreateTextures()) {
         LogError("Failed to create textures");
@@ -95,13 +97,13 @@ bool FrameProcessor::CreateTextures() {
         }
     }
 
-    // Create RGBA output textures
+    // Create RGBA output textures matching swapchain format
     D3D11_TEXTURE2D_DESC rgbaDesc = {};
     rgbaDesc.Width = m_frameWidth;
     rgbaDesc.Height = m_frameHeight;
     rgbaDesc.MipLevels = 1;
     rgbaDesc.ArraySize = 1;
-    rgbaDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rgbaDesc.Format = m_swapchainFormat;  // Use same format as swapchain!
     rgbaDesc.SampleDesc.Count = 1;
     rgbaDesc.Usage = D3D11_USAGE_DEFAULT;
     rgbaDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;

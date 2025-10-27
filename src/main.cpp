@@ -66,9 +66,10 @@ int main(int argc, char* argv[]) {
         // Initialize frame processor
         FrameProcessor processor;
         LogInfo("Initializing frame processor...");
+        DXGI_FORMAT swapchainFormat = static_cast<DXGI_FORMAT>(xrSession.GetSwapchainFormat());
         if (!processor.Initialize(device, context,
                                  config.cameraWidth, config.cameraHeight,
-                                 config.rotation)) {
+                                 config.rotation, swapchainFormat)) {
             LogError("Failed to initialize frame processor");
             return -1;
         }
@@ -107,8 +108,20 @@ int main(int argc, char* argv[]) {
                 break;
             }
 
-            // Check session state
-            if (!sessionRunning) {
+            // Track session state transitions
+            static bool wasRunning = false;
+            if (sessionRunning && !wasRunning) {
+                LogInfo("Session is now running (SYNCHRONIZED/VISIBLE/FOCUSED)");
+                wasRunning = true;
+            } else if (!sessionRunning && wasRunning) {
+                LogInfo("Session is no longer running");
+                wasRunning = false;
+            }
+
+            // CRITICAL: Only call frame loop after xrBeginSession is called!
+            // OpenXR requires continuous WaitFrame/BeginFrame/EndFrame calls
+            // even when not rendering, to maintain frame pacing contract
+            if (!xrSession.IsSessionBegun()) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
@@ -117,39 +130,43 @@ int main(int argc, char* argv[]) {
             XrTime displayTime = xrSession.WaitFrame();
             if (displayTime == 0) {
                 LogWarning("WaitFrame failed");
-                continue;
+                break;
             }
 
             // Begin frame
             if (!xrSession.BeginFrame()) {
-                LogWarning("BeginFrame failed");
+                // BeginFrame can fail if session not started yet, just end frame and continue
+                xrSession.EndFrame(displayTime);
                 continue;
             }
 
-            // Acquire swapchain images
-            ID3D11Texture2D* leftEyeTexture = nullptr;
-            ID3D11Texture2D* rightEyeTexture = nullptr;
+            // Only render if session is actually running
+            if (sessionRunning) {
+                // Acquire swapchain images
+                ID3D11Texture2D* leftEyeTexture = nullptr;
+                ID3D11Texture2D* rightEyeTexture = nullptr;
 
-            int leftIndex = xrSession.AcquireSwapchainImage(0);
-            int rightIndex = xrSession.AcquireSwapchainImage(1);
+                int leftIndex = xrSession.AcquireSwapchainImage(0);
+                int rightIndex = xrSession.AcquireSwapchainImage(1);
 
-            if (leftIndex >= 0) {
-                leftEyeTexture = xrSession.GetSwapchainTexture(0, leftIndex);
+                if (leftIndex >= 0) {
+                    leftEyeTexture = xrSession.GetSwapchainTexture(0, leftIndex);
+                }
+                if (rightIndex >= 0) {
+                    rightEyeTexture = xrSession.GetSwapchainTexture(1, rightIndex);
+                }
+
+                // Render camera frames to swapchain
+                if (leftEyeTexture && rightEyeTexture) {
+                    processor.RenderToSwapchain(leftEyeTexture, rightEyeTexture);
+                }
+
+                // Release swapchain images
+                if (leftIndex >= 0) xrSession.ReleaseSwapchainImage(0);
+                if (rightIndex >= 0) xrSession.ReleaseSwapchainImage(1);
             }
-            if (rightIndex >= 0) {
-                rightEyeTexture = xrSession.GetSwapchainTexture(1, rightIndex);
-            }
 
-            // Render camera frames to swapchain
-            if (leftEyeTexture && rightEyeTexture) {
-                processor.RenderToSwapchain(leftEyeTexture, rightEyeTexture);
-            }
-
-            // Release swapchain images
-            if (leftIndex >= 0) xrSession.ReleaseSwapchainImage(0);
-            if (rightIndex >= 0) xrSession.ReleaseSwapchainImage(1);
-
-            // End frame and submit to compositor
+            // Always end frame (even if not rendering)
             xrSession.EndFrame(displayTime);
 
             // Check if cameras are still running

@@ -94,9 +94,20 @@ public:
     void GetSwapchainDimensions(int& width, int& height) const;
 
     /**
+     * Get swapchain format
+     */
+    int64_t GetSwapchainFormat() const { return m_swapchainFormat; }
+
+    /**
      * Check if session is initialized
      */
     bool IsInitialized() const { return m_initialized; }
+
+    /**
+     * Check if session has been begun (xrBeginSession called)
+     * After this point, frame loop MUST be called continuously
+     */
+    bool IsSessionBegun() const { return m_sessionBegun; }
 
 private:
     // OpenXR instance and system
@@ -119,6 +130,7 @@ private:
         uint32_t acquiredIndex = 0;
     };
     SwapchainInfo m_swapchains[2];
+    int64_t m_swapchainFormat = 0;  // DXGI format of swapchains
 
     // View configuration
     XrViewConfigurationType m_viewConfigType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -130,6 +142,7 @@ private:
     bool m_frameStarted = false;
 
     bool m_initialized = false;
+    bool m_sessionBegun = false;  // True after xrBeginSession called
 
     // Helper methods
     bool CreateInstance();

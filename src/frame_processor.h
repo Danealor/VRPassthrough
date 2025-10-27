@@ -20,10 +20,12 @@ public:
      * @param frameWidth Expected camera frame width
      * @param frameHeight Expected camera frame height
      * @param rotationDegrees Rotation to apply (0, 90, 180, 270)
+     * @param swapchainFormat DXGI format of the VR swapchain
      * @return true if successful
      */
     bool Initialize(ID3D11Device* device, ID3D11DeviceContext* context,
-                   int frameWidth, int frameHeight, int rotationDegrees);
+                   int frameWidth, int frameHeight, int rotationDegrees,
+                   DXGI_FORMAT swapchainFormat);
 
     /**
      * Shutdown and cleanup resources
@@ -90,6 +92,7 @@ private:
     int m_frameWidth = 0;
     int m_frameHeight = 0;
     int m_rotationDegrees = 0;
+    DXGI_FORMAT m_swapchainFormat = DXGI_FORMAT_UNKNOWN;
 
     bool m_initialized = false;
 
