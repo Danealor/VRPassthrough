@@ -3,6 +3,7 @@
 
 #include <dxgi.h>
 #include <d3d11_1.h>
+#include <vector>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -74,21 +75,73 @@ void XRSession::Shutdown() {
 }
 
 bool XRSession::CreateInstance() {
+    // First, enumerate available extensions to check if D3D11 is supported
+    uint32_t extensionCount = 0;
+    xrEnumerateInstanceExtensionProperties(nullptr, 0, &extensionCount, nullptr);
+
+    std::vector<XrExtensionProperties> extensions(extensionCount, {XR_TYPE_EXTENSION_PROPERTIES});
+    xrEnumerateInstanceExtensionProperties(nullptr, extensionCount, &extensionCount, extensions.data());
+
+    LogDebug("Available OpenXR extensions:");
+    bool d3d11Supported = false;
+    bool debugUtilsSupported = false;
+    for (const auto& ext : extensions) {
+        LogDebug("  - %s", ext.extensionName);
+        if (strcmp(ext.extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0) {
+            d3d11Supported = true;
+        }
+        if (strcmp(ext.extensionName, XR_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
+            debugUtilsSupported = true;
+        }
+    }
+
+    if (!d3d11Supported) {
+        LogError("Required extension %s is not supported", XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
+        return false;
+    }
+
     XrInstanceCreateInfo createInfo{XR_TYPE_INSTANCE_CREATE_INFO};
     strcpy_s(createInfo.applicationInfo.applicationName, "VR Passthrough");
     createInfo.applicationInfo.applicationVersion = 1;
     strcpy_s(createInfo.applicationInfo.engineName, "Custom");
     createInfo.applicationInfo.engineVersion = 1;
-    createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    // Request OpenXR 1.0 for maximum compatibility with all runtimes
+    createInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
 
-    // Enable D3D11 graphics extension
-    const char* extensions[] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
-    createInfo.enabledExtensionCount = 1;
-    createInfo.enabledExtensionNames = extensions;
+    // Enable required extensions
+    std::vector<const char*> enabledExtensions;
+    enabledExtensions.push_back(XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
+    if (debugUtilsSupported) {
+        enabledExtensions.push_back(XR_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        LogInfo("Enabling debug utils for detailed error reporting");
+    }
 
-    XR_CHECK(xrCreateInstance(&createInfo, &m_instance), "xrCreateInstance");
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(enabledExtensions.size());
+    createInfo.enabledExtensionNames = enabledExtensions.data();
 
-    LogInfo("OpenXR instance created");
+    LogInfo("Creating OpenXR instance with API version: 1.0.0 (for compatibility)");
+    LogInfo("Requesting extension: %s", XR_KHR_D3D11_ENABLE_EXTENSION_NAME);
+
+    XrResult result = xrCreateInstance(&createInfo, &m_instance);
+    if (XR_FAILED(result)) {
+        LogError("xrCreateInstance failed with error code: %d", result);
+
+        // Try to get more info about available API layers
+        uint32_t layerCount = 0;
+        xrEnumerateApiLayerProperties(0, &layerCount, nullptr);
+        if (layerCount > 0) {
+            std::vector<XrApiLayerProperties> layers(layerCount, {XR_TYPE_API_LAYER_PROPERTIES});
+            xrEnumerateApiLayerProperties(layerCount, &layerCount, layers.data());
+            LogInfo("Available API layers:");
+            for (const auto& layer : layers) {
+                LogInfo("  - %s: %s", layer.layerName, layer.description);
+            }
+        }
+
+        return false;
+    }
+
+    LogInfo("OpenXR instance created successfully");
     return true;
 }
 
@@ -186,6 +239,32 @@ bool XRSession::CreateReferenceSpace() {
 }
 
 bool XRSession::CreateSwapchains() {
+    // Query supported swapchain formats
+    uint32_t formatCount;
+    XR_CHECK(xrEnumerateSwapchainFormats(m_session, 0, &formatCount, nullptr),
+             "xrEnumerateSwapchainFormats (count)");
+
+    std::vector<int64_t> formats(formatCount);
+    XR_CHECK(xrEnumerateSwapchainFormats(m_session, formatCount, &formatCount, formats.data()),
+             "xrEnumerateSwapchainFormats");
+
+    // Find a suitable format (prefer R8G8B8A8_UNORM or B8G8R8A8_UNORM)
+    int64_t selectedFormat = 0;
+    for (int64_t format : formats) {
+        if (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+            selectedFormat = format;
+            break;
+        }
+    }
+
+    if (selectedFormat == 0) {
+        // Just use the first available format
+        selectedFormat = formats[0];
+        LogWarning("Preferred format not available, using format: %lld", selectedFormat);
+    } else {
+        LogInfo("Using swapchain format: %lld", selectedFormat);
+    }
+
     // Create swapchains for each eye
     for (int eye = 0; eye < 2; eye++) {
         SwapchainInfo& swapchain = m_swapchains[eye];
@@ -196,7 +275,7 @@ bool XRSession::CreateSwapchains() {
 
         XrSwapchainCreateInfo createInfo{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         createInfo.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
-        createInfo.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        createInfo.format = selectedFormat;
         createInfo.sampleCount = 1;
         createInfo.width = swapchain.width;
         createInfo.height = swapchain.height;
