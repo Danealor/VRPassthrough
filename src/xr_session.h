@@ -79,6 +79,14 @@ public:
     ID3D11Texture2D* GetSwapchainTexture(int eyeIndex, int imageIndex);
 
     /**
+     * Get pre-created RenderTargetView for swapchain image
+     * @param eyeIndex 0 = left eye, 1 = right eye
+     * @param imageIndex Image index from AcquireSwapchainImage
+     * @return RTV pointer (do NOT release this)
+     */
+    ID3D11RenderTargetView* GetSwapchainRTV(int eyeIndex, int imageIndex);
+
+    /**
      * Get D3D11 device
      */
     ID3D11Device* GetDevice() { return m_d3dDevice; }
@@ -125,6 +133,7 @@ private:
     struct SwapchainInfo {
         XrSwapchain handle = XR_NULL_HANDLE;
         std::vector<XrSwapchainImageD3D11KHR> images;
+        std::vector<ID3D11RenderTargetView*> rtvs;  // Pre-created RTVs for each image
         int32_t width = 0;
         int32_t height = 0;
         uint32_t acquiredIndex = 0;

@@ -228,13 +228,15 @@ bool XRSession::CreateSession() {
 
 bool XRSession::CreateReferenceSpace() {
     XrReferenceSpaceCreateInfo createInfo{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-    createInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    // Use VIEW space instead of LOCAL - VIEW doesn't require positional tracking
+    // This is needed for costume/passthrough use without base stations
+    createInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     createInfo.poseInReferenceSpace = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
 
     XR_CHECK(xrCreateReferenceSpace(m_session, &createInfo, &m_appSpace),
              "xrCreateReferenceSpace");
 
-    LogInfo("Reference space created");
+    LogInfo("Reference space created (VIEW - no tracking required)");
     return true;
 }
 
@@ -299,7 +301,28 @@ bool XRSession::CreateSwapchains() {
                                             reinterpret_cast<XrSwapchainImageBaseHeader*>(swapchain.images.data())),
                  "xrEnumerateSwapchainImages");
 
-        LogInfo("Swapchain %d created: %dx%d, %d images", eye, swapchain.width, swapchain.height, imageCount);
+        // Create RTVs for each swapchain image (reuse pattern from OpenXR example)
+        // RTVs are created ONCE and reused for the entire application lifetime
+        swapchain.rtvs.resize(imageCount);
+        D3D11_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+        rtvDesc.Format = (DXGI_FORMAT)m_swapchainFormat;
+        rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rtvDesc.Texture2D.MipSlice = 0;
+
+        for (uint32_t i = 0; i < imageCount; i++) {
+            HRESULT hr = m_d3dDevice->CreateRenderTargetView(
+                swapchain.images[i].texture,
+                &rtvDesc,
+                &swapchain.rtvs[i]
+            );
+            if (FAILED(hr)) {
+                LogError("Failed to create RTV for swapchain %d image %d: 0x%08X", eye, i, hr);
+                return false;
+            }
+        }
+
+        LogInfo("Swapchain %d created: %dx%d, %d images (with %d pre-created RTVs)",
+                eye, swapchain.width, swapchain.height, imageCount, imageCount);
     }
 
     // Initialize views
@@ -310,6 +333,15 @@ bool XRSession::CreateSwapchains() {
 
 void XRSession::DestroySwapchains() {
     for (int eye = 0; eye < 2; eye++) {
+        // Release all RTVs first
+        for (auto rtv : m_swapchains[eye].rtvs) {
+            if (rtv) {
+                rtv->Release();
+            }
+        }
+        m_swapchains[eye].rtvs.clear();
+
+        // Then destroy the swapchain
         if (m_swapchains[eye].handle != XR_NULL_HANDLE) {
             xrDestroySwapchain(m_swapchains[eye].handle);
             m_swapchains[eye].handle = XR_NULL_HANDLE;
@@ -371,7 +403,16 @@ bool XRSession::PollEvents(bool& exitRequested, bool& sessionRunning) {
 
 XrTime XRSession::WaitFrame() {
     XrFrameWaitInfo waitInfo{XR_TYPE_FRAME_WAIT_INFO};
-    xrWaitFrame(m_session, &waitInfo, &m_frameState);
+    XrResult result = xrWaitFrame(m_session, &waitInfo, &m_frameState);
+
+    static int waitCount = 0;
+    waitCount++;
+    if (waitCount <= 5) {
+        LogInfo("WaitFrame %d: result=%d, shouldRender=%s, predictedDisplayTime=%lld",
+                waitCount, result, m_frameState.shouldRender ? "TRUE" : "FALSE",
+                m_frameState.predictedDisplayTime);
+    }
+
     return m_frameState.predictedDisplayTime;
 }
 
@@ -385,6 +426,13 @@ bool XRSession::BeginFrame() {
     }
 
     m_frameStarted = true;
+
+    static int frameCount = 0;
+    frameCount++;
+    if (frameCount <= 5) {
+        LogInfo("BeginFrame %d: shouldRender = %s", frameCount, m_frameState.shouldRender ? "TRUE" : "FALSE");
+    }
+
     return m_frameState.shouldRender;
 }
 
@@ -399,7 +447,14 @@ void XRSession::EndFrame(XrTime displayTime) {
 
     XrViewState viewState{XR_TYPE_VIEW_STATE};
     uint32_t viewCount = static_cast<uint32_t>(m_views.size());
-    xrLocateViews(m_session, &locateInfo, &viewState, viewCount, &viewCount, m_views.data());
+    XrResult viewResult = xrLocateViews(m_session, &locateInfo, &viewState, viewCount, &viewCount, m_views.data());
+
+    static int viewLogCount = 0;
+    viewLogCount++;
+    if (viewLogCount <= 5) {
+        LogInfo("xrLocateViews: result=%d, viewStateFlags=0x%08X",
+                viewResult, viewState.viewStateFlags);
+    }
 
     // Prepare projection layers
     std::vector<XrCompositionLayerProjectionView> projectionViews(2);
@@ -424,10 +479,25 @@ void XRSession::EndFrame(XrTime displayTime) {
     XrFrameEndInfo endInfo{XR_TYPE_FRAME_END_INFO};
     endInfo.displayTime = displayTime;
     endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    endInfo.layerCount = m_frameState.shouldRender ? 1 : 0;
-    endInfo.layers = layers;
+    // FORCE: Always submit layers, ignore shouldRender (for no-tracking costume mode)
+    endInfo.layerCount = 1;  // Was: m_frameState.shouldRender ? 1 : 0
+    endInfo.layers = layers; // Was: m_frameState.shouldRender ? layers : nullptr
 
-    xrEndFrame(m_session, &endInfo);
+    static int endFrameCount = 0;
+    endFrameCount++;
+    if (endFrameCount <= 5) {
+        LogInfo("EndFrame %d: submitting %d layers (shouldRender=%s)",
+                endFrameCount, endInfo.layerCount, m_frameState.shouldRender ? "TRUE" : "FALSE");
+    }
+
+    XrResult result = xrEndFrame(m_session, &endInfo);
+
+    if (XR_FAILED(result)) {
+        LogError("xrEndFrame FAILED: result=%d", result);
+    } else if (endFrameCount <= 5) {
+        LogInfo("xrEndFrame succeeded: result=%d", result);
+    }
+
     m_frameStarted = false;
 }
 
@@ -463,6 +533,13 @@ ID3D11Texture2D* XRSession::GetSwapchainTexture(int eyeIndex, int imageIndex) {
     if (imageIndex < 0 || imageIndex >= (int)m_swapchains[eyeIndex].images.size()) return nullptr;
 
     return m_swapchains[eyeIndex].images[imageIndex].texture;
+}
+
+ID3D11RenderTargetView* XRSession::GetSwapchainRTV(int eyeIndex, int imageIndex) {
+    if (eyeIndex < 0 || eyeIndex >= 2) return nullptr;
+    if (imageIndex < 0 || imageIndex >= (int)m_swapchains[eyeIndex].rtvs.size()) return nullptr;
+
+    return m_swapchains[eyeIndex].rtvs[imageIndex];
 }
 
 void XRSession::GetSwapchainDimensions(int& width, int& height) const {

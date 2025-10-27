@@ -97,13 +97,14 @@ bool FrameProcessor::CreateTextures() {
         }
     }
 
-    // Create RGBA output textures matching swapchain format
+    // Create RGBA output textures
+    // Note: Use non-SRGB format for UAV compatibility, will convert on copy to swapchain
     D3D11_TEXTURE2D_DESC rgbaDesc = {};
     rgbaDesc.Width = m_frameWidth;
     rgbaDesc.Height = m_frameHeight;
     rgbaDesc.MipLevels = 1;
     rgbaDesc.ArraySize = 1;
-    rgbaDesc.Format = m_swapchainFormat;  // Use same format as swapchain!
+    rgbaDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;  // Non-SRGB for UAV support
     rgbaDesc.SampleDesc.Count = 1;
     rgbaDesc.Usage = D3D11_USAGE_DEFAULT;
     rgbaDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -201,7 +202,8 @@ bool FrameProcessor::CreateShaders() {
         return false;
     }
 
-    LogInfo("Created compute shaders: YUY2 conversion and rotation");
+    LogInfo("Created compute shaders: YUY2 conversion and rotation (YUY2 size=%zu, Rotation size=%zu bytes)",
+            shaderCode.size(), size);
     return true;
 }
 
@@ -333,10 +335,31 @@ void FrameProcessor::CopyToSwapchain(int cameraIndex, ID3D11Texture2D* swapchain
 
 void FrameProcessor::RenderToSwapchain(ID3D11Texture2D* leftEyeTexture,
                                       ID3D11Texture2D* rightEyeTexture) {
-    if (!m_initialized) return;
+    if (!m_initialized) {
+        static bool warned = false;
+        if (!warned) {
+            LogWarning("RenderToSwapchain called but processor not initialized");
+            warned = true;
+        }
+        return;
+    }
+
+    static int renderCount = 0;
+    renderCount++;
+
+    // Log first few renders
+    if (renderCount <= 3) {
+        LogDebug("RenderToSwapchain call #%d (left=%p, right=%p)",
+                 renderCount, leftEyeTexture, rightEyeTexture);
+    }
 
     // Process camera 0 (left eye)
-    if (UploadFrameData(0)) {
+    bool leftUploaded = UploadFrameData(0);
+    if (renderCount <= 3) {
+        LogDebug("Camera 0 upload: %s", leftUploaded ? "success" : "failed/not ready");
+    }
+
+    if (leftUploaded) {
         ConvertYUY2ToRGBA(0);
         if (m_rotationDegrees != 0) {
             ApplyRotation(0);
@@ -345,7 +368,12 @@ void FrameProcessor::RenderToSwapchain(ID3D11Texture2D* leftEyeTexture,
     }
 
     // Process camera 1 (right eye)
-    if (UploadFrameData(1)) {
+    bool rightUploaded = UploadFrameData(1);
+    if (renderCount <= 3) {
+        LogDebug("Camera 1 upload: %s", rightUploaded ? "success" : "failed/not ready");
+    }
+
+    if (rightUploaded) {
         ConvertYUY2ToRGBA(1);
         if (m_rotationDegrees != 0) {
             ApplyRotation(1);
