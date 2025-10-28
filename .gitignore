@@ -41,6 +41,7 @@ lib/
 
 # Dependencies (managed by git submodules)
 external/openxr/
+external/openvr/
 external/imgui/
 
 # Logs
