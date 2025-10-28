@@ -64,11 +64,12 @@ public:
      * @param frameData Raw frame data (YUY2 or MJPEG)
      * @param width Frame width in pixels
      * @param height Frame height in pixels
-     * @param stride Bytes per row (may include padding)
+     * @param stride Bytes per row (may include padding) - only meaningful for uncompressed formats
+     * @param bufferSize Actual size of frameData buffer in bytes (CRITICAL for MJPEG!)
      * @param format "YUY2" or "MJPEG"
      */
     virtual void OnFrameReceived(int cameraIndex, uint8_t* frameData,
-                                  int width, int height, int stride,
+                                  int width, int height, int stride, size_t bufferSize,
                                   const std::string& format) = 0;
 
     /**

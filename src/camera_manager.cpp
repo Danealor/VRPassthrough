@@ -50,10 +50,9 @@ public:
             return S_OK;
         }
 
-        // We need to get format info - we'll store it when we set up the grabber
-        // For now, pass what we have
+        // Pass the ACTUAL buffer size from DirectShow - critical for MJPEG compressed data!
         m_callback->OnFrameReceived(m_cameraIndex, buffer,
-                                     m_width, m_height, m_stride, m_format);
+                                     m_width, m_height, m_stride, (size_t)bufferSize, m_format);
         return S_OK;
     }
 
@@ -309,6 +308,22 @@ bool CameraManager::InitializeCamera(int index, const std::string& devicePath) {
         LogWarning("Failed to set exact format, camera will use default");
     }
 
+    // Query and log the actual format the camera is using
+    CComPtr<IAMStreamConfig> streamConfig;
+    hr = cam.captureFilter->QueryInterface(IID_IAMStreamConfig, (void**)&streamConfig);
+    if (SUCCEEDED(hr)) {
+        AM_MEDIA_TYPE* pmtActual = nullptr;
+        hr = streamConfig->GetFormat(&pmtActual);
+        if (SUCCEEDED(hr) && pmtActual && pmtActual->formattype == FORMAT_VideoInfo) {
+            VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)pmtActual->pbFormat;
+            int actualWidth = vih->bmiHeader.biWidth;
+            int actualHeight = abs(vih->bmiHeader.biHeight);  // Height can be negative
+            LogInfo("Camera %d actual format: %dx%d (requested %dx%d)",
+                   index, actualWidth, actualHeight, m_width, m_height);
+            DeleteMediaType(pmtActual);
+        }
+    }
+
     // Create sample grabber
     hr = CoCreateInstance(CLSID_SampleGrabber, nullptr, CLSCTX_INPROC_SERVER,
                          IID_IBaseFilter, (void**)&cam.sampleGrabberFilter);
@@ -429,6 +444,33 @@ bool CameraManager::InitializeCamera(int index, const std::string& devicePath) {
         LogError("Failed to start media control: 0x%08X", hr);
         ReleaseCamera(index);
         return false;
+    }
+
+    // Query the ACTUAL media type that was negotiated
+    AM_MEDIA_TYPE connectedMt;
+    hr = cam.sampleGrabber->GetConnectedMediaType(&connectedMt);
+    if (SUCCEEDED(hr)) {
+        if (connectedMt.formattype == FORMAT_VideoInfo && connectedMt.pbFormat) {
+            VIDEOINFOHEADER* vih = (VIDEOINFOHEADER*)connectedMt.pbFormat;
+
+            // Determine format from subtype
+            std::string actualFormat = "UNKNOWN";
+            if (connectedMt.subtype == MEDIASUBTYPE_YUY2) {
+                actualFormat = "YUY2";
+            } else if (connectedMt.subtype == MEDIASUBTYPE_MJPG) {
+                actualFormat = "MJPEG";
+            } else if (connectedMt.subtype == MEDIASUBTYPE_RGB24) {
+                actualFormat = "RGB24";
+            } else if (connectedMt.subtype == MEDIASUBTYPE_RGB32) {
+                actualFormat = "RGB32";
+            }
+
+            LogInfo("Camera %d ACTUAL negotiated format: %s, %dx%d (stride=%ld)",
+                   index, actualFormat.c_str(),
+                   vih->bmiHeader.biWidth, abs(vih->bmiHeader.biHeight),
+                   vih->bmiHeader.biWidth * abs(vih->bmiHeader.biBitCount) / 8);
+        }
+        FreeMediaType(connectedMt);
     }
 
     cam.isRunning = true;

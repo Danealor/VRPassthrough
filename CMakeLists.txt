@@ -22,11 +22,13 @@ endif()
 # External Dependencies
 # ============================================================================
 
-# OpenXR SDK
-set(BUILD_API_LAYERS OFF CACHE BOOL "Disable OpenXR API layers")
-set(BUILD_TESTS OFF CACHE BOOL "Disable OpenXR tests")
-set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "Disable OpenXR conformance tests")
-add_subdirectory(external/openxr)
+# OpenVR SDK (SteamVR native API)
+set(OPENVR_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/openvr)
+set(OPENVR_INCLUDE_DIR ${OPENVR_DIR}/headers)
+set(OPENVR_LIB_DIR ${OPENVR_DIR}/lib/win64)
+
+# Note: OpenXR dependency removed - using OpenVR native API instead
+# OpenVR provides direct SteamVR integration without runtime abstraction layer
 
 # Dear ImGui
 set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/imgui)
@@ -54,7 +56,7 @@ set(SOURCES
     src/logger.cpp
     src/config.cpp
     src/camera_manager.cpp
-    src/xr_session.cpp
+    src/openvr_session.cpp
     src/frame_processor.cpp
     src/debug_ui.cpp
 )
@@ -63,7 +65,7 @@ set(HEADERS
     src/logger.h
     src/config.h
     src/camera_manager.h
-    src/xr_session.h
+    src/openvr_session.h
     src/frame_processor.h
     src/debug_ui.h
 )
@@ -95,7 +97,7 @@ add_executable(VRPassthrough
 target_include_directories(VRPassthrough PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/external
-    ${CMAKE_CURRENT_SOURCE_DIR}/external/openxr/include
+    ${OPENVR_INCLUDE_DIR}
     ${IMGUI_DIR}
     ${IMGUI_DIR}/backends
 )
@@ -106,7 +108,7 @@ target_include_directories(VRPassthrough PRIVATE
 
 if(WIN32)
     target_link_libraries(VRPassthrough PRIVATE
-        openxr_loader
+        ${OPENVR_LIB_DIR}/openvr_api.lib
         d3d11
         dxgi
         d3dcompiler
@@ -114,6 +116,7 @@ if(WIN32)
         ole32         # COM
         oleaut32      # COM automation
         uuid          # COM GUIDs
+        windowscodecs # Windows Imaging Component (WIC) for MJPEG decoding
     )
 endif()
 
@@ -186,7 +189,7 @@ if(WIN32)
 endif()
 
 # ============================================================================
-# Post-Build: Copy Config File and Shaders
+# Post-Build: Copy Config File, OpenVR DLL, and Shaders
 # ============================================================================
 
 add_custom_command(TARGET VRPassthrough POST_BUILD
@@ -195,6 +198,16 @@ add_custom_command(TARGET VRPassthrough POST_BUILD
         $<TARGET_FILE_DIR:VRPassthrough>/config.ini
     COMMENT "Copying config.ini to output directory"
 )
+
+# Copy OpenVR DLL to output directory (required at runtime)
+if(WIN32)
+    add_custom_command(TARGET VRPassthrough POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${OPENVR_DIR}/bin/win64/openvr_api.dll
+            $<TARGET_FILE_DIR:VRPassthrough>/openvr_api.dll
+        COMMENT "Copying openvr_api.dll to output directory"
+    )
+endif()
 
 # Copy compiled shaders to output directory
 if(WIN32 AND FXC)
@@ -240,7 +253,7 @@ message(STATUS "Build type:           ${CMAKE_BUILD_TYPE}")
 message(STATUS "C++ Compiler:         ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "C++ Standard:         ${CMAKE_CXX_STANDARD}")
 message(STATUS "Platform:             ${CMAKE_SYSTEM_NAME}")
-message(STATUS "OpenXR SDK:           ${CMAKE_CURRENT_SOURCE_DIR}/external/openxr")
+message(STATUS "OpenVR SDK:           ${OPENVR_DIR}")
 message(STATUS "ImGui:                ${IMGUI_DIR}")
 message(STATUS "Shader Compiler:      ${FXC}")
 message(STATUS "==============================================================")
