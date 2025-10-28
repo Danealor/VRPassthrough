@@ -38,6 +38,11 @@ VSOutput main(uint vertexID : SV_VertexID) {
 )";
 
 const char* g_pixelShaderCode = R"(
+cbuffer RotationConstants : register(b0) {
+    int rotationDegrees;  // 0, 90, 180, or 270
+    int3 padding;
+};
+
 Texture2D<float4> CameraTexture : register(t0);
 SamplerState Sampler : register(s0);
 
@@ -47,8 +52,23 @@ struct PSInput {
 };
 
 float4 main(PSInput input) : SV_TARGET {
-    // Sample camera texture (MJPEG decoded to RGBA)
-    return CameraTexture.Sample(Sampler, input.uv);
+    float2 uv = input.uv;
+
+    // Apply rotation by transforming UV coordinates
+    if (rotationDegrees == 90) {
+        // 90° clockwise: rotate coordinates
+        uv = float2(1.0 - input.uv.y, input.uv.x);
+    } else if (rotationDegrees == 180) {
+        // 180°: flip both axes
+        uv = float2(1.0 - input.uv.x, 1.0 - input.uv.y);
+    } else if (rotationDegrees == 270) {
+        // 270° clockwise (90° counter-clockwise)
+        uv = float2(input.uv.y, 1.0 - input.uv.x);
+    }
+    // else 0° or invalid: use original uv
+
+    // Sample camera texture with rotated UVs
+    return CameraTexture.Sample(Sampler, uv);
 }
 )";
 
@@ -178,7 +198,26 @@ int main(int argc, char* argv[]) {
 
         device->CreateSamplerState(&samplerDesc, &samplerState);
 
-        LogInfo("Test shaders and sampler compiled successfully");
+        // Create constant buffer for rotation
+        ID3D11Buffer* rotationConstantBuffer = nullptr;
+        D3D11_BUFFER_DESC cbDesc = {};
+        cbDesc.ByteWidth = 16;  // int4 (int + padding)
+        cbDesc.Usage = D3D11_USAGE_IMMUTABLE;
+        cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+        struct RotationConstants {
+            int rotationDegrees;
+            int padding[3];
+        } rotationData;
+        rotationData.rotationDegrees = config.rotation;
+        rotationData.padding[0] = rotationData.padding[1] = rotationData.padding[2] = 0;
+
+        D3D11_SUBRESOURCE_DATA cbData = {};
+        cbData.pSysMem = &rotationData;
+
+        device->CreateBuffer(&cbDesc, &cbData, &rotationConstantBuffer);
+
+        LogInfo("Test shaders and sampler compiled successfully (rotation=%d°)", config.rotation);
 
         // Initialize frame processor
         FrameProcessor processor;
@@ -266,6 +305,7 @@ int main(int argc, char* argv[]) {
                     context->OMSetRenderTargets(1, &leftRTV, nullptr);
                     context->PSSetShaderResources(0, 1, &leftCameraSRV);
                     context->PSSetSamplers(0, 1, &samplerState);
+                    context->PSSetConstantBuffers(0, 1, &rotationConstantBuffer);
                     context->VSSetShader(vertexShader, nullptr, 0);
                     context->PSSetShader(pixelShader, nullptr, 0);
                     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -286,6 +326,7 @@ int main(int argc, char* argv[]) {
                     context->OMSetRenderTargets(1, &rightRTV, nullptr);
                     context->PSSetShaderResources(0, 1, &rightCameraSRV);
                     context->PSSetSamplers(0, 1, &samplerState);
+                    context->PSSetConstantBuffers(0, 1, &rotationConstantBuffer);
                     context->VSSetShader(vertexShader, nullptr, 0);
                     context->PSSetShader(pixelShader, nullptr, 0);
                     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -333,6 +374,12 @@ int main(int argc, char* argv[]) {
 
         LogInfo("Shutting down...");
         cameraManager.StopCapture();
+        // Cleanup resources
+        if (rotationConstantBuffer) rotationConstantBuffer->Release();
+        if (samplerState) samplerState->Release();
+        if (pixelShader) pixelShader->Release();
+        if (vertexShader) vertexShader->Release();
+
         processor.Shutdown();
         vrSession.Shutdown();
         CoUninitialize();  // Cleanup COM
