@@ -11,6 +11,9 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+
 #pragma comment(lib, "d3dcompiler.lib")
 
 // Windows CRT Memory Leak Detection
@@ -250,6 +253,14 @@ int main(int argc, char* argv[]) {
             return -1;
         }
 
+        // Initialize debug UI
+        DebugUI debugUI;
+        if (config.debugOverlay) {
+            if (!debugUI.Initialize(device, context)) {
+                LogWarning("Failed to initialize debug UI overlay");
+            }
+        }
+
         LogInfo("All systems initialized successfully!");
         LogInfo("Starting VR render loop...");
 
@@ -258,10 +269,25 @@ int main(int argc, char* argv[]) {
         vrSession.GetRecommendedRenderTargetSize(eyeWidth, eyeHeight);
         LogInfo("Eye render target size: %dx%d", eyeWidth, eyeHeight);
 
+        // FPS tracking
+        auto lastFPSTime = std::chrono::high_resolution_clock::now();
+        int frameCounter = 0;
+        float currentFPS = 0.0f;
+
         // Main render loop
         bool exitRequested = false;
 
         while (!exitRequested) {
+            // Calculate FPS
+            frameCounter++;
+            auto now = std::chrono::high_resolution_clock::now();
+            auto elapsed = std::chrono::duration<float>(now - lastFPSTime).count();
+            if (elapsed >= 1.0f) {  // Update FPS every second
+                currentFPS = frameCounter / elapsed;
+                frameCounter = 0;
+                lastFPSTime = now;
+            }
+
             // Poll VR events
             if (!vrSession.PollEvents(exitRequested)) {
                 LogWarning("PollEvents failed");
@@ -300,6 +326,18 @@ int main(int argc, char* argv[]) {
                 ID3D11RenderTargetView* leftRTV = vrSession.GetEyeRenderTarget(0);
                 ID3D11RenderTargetView* rightRTV = vrSession.GetEyeRenderTarget(1);
 
+                // Get camera stats for overlay
+                int camera0Frames, camera1Frames;
+                double camera0Latency, camera1Latency;
+                processor.GetStats(camera0Frames, camera1Frames, camera0Latency, camera1Latency);
+
+                // Begin ImGui frame (once per frame, renders to both eyes)
+                if (config.debugOverlay) {
+                    debugUI.BeginFrame((float)eyeWidth, (float)eyeHeight);
+                    debugUI.RenderOverlay(currentFPS, camera0Latency, camera1Latency,
+                                         camera0Frames, camera1Frames);
+                }
+
                 // Render left eye with full-screen scaling
                 if (leftCameraSRV && leftRTV) {
                     context->OMSetRenderTargets(1, &leftRTV, nullptr);
@@ -319,6 +357,11 @@ int main(int argc, char* argv[]) {
                     context->RSSetViewports(1, &viewport);
 
                     context->Draw(3, 0);  // Full-screen triangle
+
+                    // Render debug overlay on left eye
+                    if (config.debugOverlay) {
+                        debugUI.EndFrame();
+                    }
                 }
 
                 // Render right eye with full-screen scaling
@@ -340,6 +383,11 @@ int main(int argc, char* argv[]) {
                     context->RSSetViewports(1, &viewport);
 
                     context->Draw(3, 0);  // Full-screen triangle
+
+                    // Render debug overlay on right eye (reuse same draw data)
+                    if (config.debugOverlay) {
+                        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+                    }
                 }
 
                 // Unbind resources
@@ -374,6 +422,10 @@ int main(int argc, char* argv[]) {
 
         LogInfo("Shutting down...");
         cameraManager.StopCapture();
+
+        // Cleanup debug UI
+        debugUI.Shutdown();
+
         // Cleanup resources
         if (rotationConstantBuffer) rotationConstantBuffer->Release();
         if (samplerState) samplerState->Release();
