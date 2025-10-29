@@ -22,6 +22,8 @@ static int IniHandler(void* user, const char* section, const char* name, const c
         config->cameraFormat = value;
     } else if (MATCH("Camera", "Rotation")) {
         config->rotation = atoi(value);
+    } else if (MATCH("Camera", "SwapEyes")) {
+        config->swapEyes = (strcmp(value, "true") == 0 || strcmp(value, "1") == 0);
     }
     // [Display] section
     else if (MATCH("Display", "EyeWidth")) {
@@ -110,6 +112,7 @@ void AppConfig::Print() const {
     std::cout << "  Resolution: " << cameraWidth << "x" << cameraHeight << "@" << cameraFPS << "fps" << std::endl;
     std::cout << "  Format: " << cameraFormat << std::endl;
     std::cout << "  Rotation: " << rotation << "°" << std::endl;
+    std::cout << "  SwapEyes: " << (swapEyes ? "true" : "false") << std::endl;
 
     std::cout << "[Display]" << std::endl;
     if (eyeWidth > 0 && eyeHeight > 0) {

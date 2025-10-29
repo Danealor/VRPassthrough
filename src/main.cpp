@@ -318,9 +318,11 @@ int main(int argc, char* argv[]) {
                     }
                 }
 
-                // Get camera texture SRVs
-                ID3D11ShaderResourceView* leftCameraSRV = processor.GetCameraTextureSRV(0);
-                ID3D11ShaderResourceView* rightCameraSRV = processor.GetCameraTextureSRV(1);
+                // Get camera texture SRVs (swap if configured)
+                int leftCameraIndex = config.swapEyes ? 1 : 0;
+                int rightCameraIndex = config.swapEyes ? 0 : 1;
+                ID3D11ShaderResourceView* leftCameraSRV = processor.GetCameraTextureSRV(leftCameraIndex);
+                ID3D11ShaderResourceView* rightCameraSRV = processor.GetCameraTextureSRV(rightCameraIndex);
 
                 // Get eye render target views
                 ID3D11RenderTargetView* leftRTV = vrSession.GetEyeRenderTarget(0);

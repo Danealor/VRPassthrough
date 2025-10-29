@@ -14,6 +14,7 @@ struct AppConfig {
     int cameraFPS = 50;
     std::string cameraFormat = "YUY2";  // "YUY2" or "MJPEG"
     int rotation = 180;                  // 0, 90, 180, or 270
+    bool swapEyes = false;               // Swap left/right cameras
 
     // Display settings
     int eyeWidth = 0;   // 0 = auto-detect from headset
